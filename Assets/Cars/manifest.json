@@ -48,6 +48,12 @@
       "file": "vehicles/AudiR8.agx.json",
       "source_bytes": 16684969,
       "source_sha256": "e03b3332aaa6644a76f5a59643042c01b8c572ffaa4a149c3e592357738a7c25"
+    },
+    {
+      "name": "KawasakiZX6R",
+      "file": "vehicles/KawasakiZX6R.agx.json",
+      "source_bytes": 15119999,
+      "source_sha256": "987f9e7e0fd3ed46e7061ed9b8c2c3c8205e673488ade74efb2fa9a249b8e062"
     }
   ],
   "format": "AES-256-CBC+HMAC-SHA256"
