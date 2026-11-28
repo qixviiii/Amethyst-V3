@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "modules": [
+    {
+      "name": "BMWM3",
+      "file": "vehicles/BMWM3.agx.json",
+      "source_bytes": 19113669,
+      "source_sha256": "ce117771a3ae8ee497fa93c35115a15427a2533fb67678bb1a6307081c194d50"
+    },
+    {
+      "name": "GileraRunner",
+      "file": "vehicles/GileraRunner.agx.json",
+      "source_bytes": 5225942,
+      "source_sha256": "aa501504e6d7e945e622b375912b64d5a17502c56a507c44af17ec09b0cffd65"
+    },
+    {
+      "name": "MaybachS650",
+      "file": "vehicles/MaybachS650.agx.json",
+      "source_bytes": 3543956,
+      "source_sha256": "bafed773e49d076f169cc6ee11d130a7df9297199f48f8434e0b25cf30b7734a"
+    },
+    {
+      "name": "PiaggioZip",
+      "file": "vehicles/PiaggioZip.agx.json",
+      "source_bytes": 7628575,
+      "source_sha256": "25625f5eaa3b8911c50412ce75970e4a7dbc00deb471d97321f5f4a29bdef180"
+    },
+    {
+      "name": "Porsche992",
+      "file": "vehicles/Porsche992.agx.json",
+      "source_bytes": 486242,
+      "source_sha256": "124223f33e23341c544790c4cc41c3f0dab9a642b09321c025be713faeffe4f5"
+    },
+    {
+      "name": "UrusPerformante",
+      "file": "vehicles/UrusPerformante.agx.json",
+      "source_bytes": 3523318,
+      "source_sha256": "b62a4e6564218d148d12bb3c010c1e564120a2f9f910dbef2c71536252107f0a"
+    },
+    {
+      "name": "UrusSE",
+      "file": "vehicles/UrusSE.agx.json",
+      "source_bytes": 3341565,
+      "source_sha256": "c07c1aacc0ca4bb9648fec55e6b20027ea12e496a424560bce87932f52fb2667"
+    }
+  ],
+  "format": "AES-256-CBC+HMAC-SHA256"
+}
