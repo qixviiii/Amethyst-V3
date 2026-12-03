@@ -1,1 +1,143 @@
+# Amethyst V3 Spotify bridge - local Windows media session helper.
+# Start: irm https://raw.githubusercontent.com/qixviiii/Amethyst-V3/refs/heads/main/bridge | iex
+# No admin, Spotify login, autostart, scheduled task or firewall changes.
+& {
+ $ErrorActionPreference='Stop'
+ if ($env:OS -ne 'Windows_NT') { throw 'This bridge requires Windows 10/11.' }
+ try {
+  $existing=Invoke-RestMethod 'http://127.0.0.1:43827/state' -TimeoutSec 1
+  if ($existing.protocol -eq 1 -and $existing.connected) { Write-Host 'Amethyst Spotify bridge is already running.';return }
+ } catch {}
+ $install=Join-Path $env:LOCALAPPDATA 'AmethystV3/SpotifyBridge'
+ $null=New-Item -ItemType Directory -Force -Path $install
+ $worker=@'
+param([int]$Port=43827,[switch]$Probe)
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null=[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+$null=[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,Windows.Media.Control,ContentType=WindowsRuntime]
+$null=[Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
+Add-Type -Path (Join-Path $PSScriptRoot 'SpotifyArtReader.dll')
+$script:AwaitMethod=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $_.GetGenericArguments().Count -eq 1 -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+function Await-WinRT($Operation,[Type]$ResultType) {
+ $task=$script:AwaitMethod.MakeGenericMethod($ResultType).Invoke($null,@($Operation))
+ if (-not $task.Wait(2500)) { throw 'Windows media operation timed out' }
+ return $task.Result
+}
+$manager=Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+if ($Probe) {
+ $count=@($manager.GetSessions() | Where-Object { $_.SourceAppUserModelId -match '(?i)spotify' }).Count
+ @{ok=$true;spotifySessions=$count;protocol=1} | ConvertTo-Json -Compress
+ return
+}
+$mutex=New-Object Threading.Mutex($false,'LocalAmethystSpotifyBridge43827')
+if (-not $mutex.WaitOne(0)) { $mutex.Dispose();return }
+$listener=New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,$Port)
+$token=[Guid]::NewGuid().ToString('N')
+$script:cover='';$script:coverId='';$script:trackId='';$script:lastSession=''
+$script:lastRead=[DateTime]::MinValue
+$script:state=@{protocol=1;connected=$true;available=$false;title='';artist='';album='';playing=$false;position=0;duration=0;artwork='';artworkId='';token=$token}
+function Get-SpotifySession {
+ foreach ($session in $manager.GetSessions()) { if ($session.SourceAppUserModelId -match '(?i)spotify') { return $session } }
+ return $null
+}
+function Update-SpotifyState {
+ if (([DateTime]::UtcNow-$script:lastRead).TotalMilliseconds -lt 500) { return }
+ $script:lastRead=[DateTime]::UtcNow
+ try {
+  $session=Get-SpotifySession
+  if (-not $session) {
+   $script:state.available=$false;$script:state.playing=$false;$script:state.title='';$script:state.artist='';$script:state.album='';$script:state.artwork='';$script:state.artworkId=''
+   $script:trackId='';return
+  }
+  $properties=Await-WinRT ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+  $playback=$session.GetPlaybackInfo();$timeline=$session.GetTimelineProperties()
+  $playing=$playback.PlaybackStatus.ToString() -eq 'Playing'
+  $duration=[Math]::Max(0,($timeline.EndTime-$timeline.StartTime).TotalSeconds)
+  $position=($timeline.Position-$timeline.StartTime).TotalSeconds
+  if ($playing) { $position += [Math]::Min(10,[Math]::Max(0,([DateTimeOffset]::UtcNow-$timeline.LastUpdatedTime).TotalSeconds)) }
+  $position=[Math]::Max(0,[Math]::Min($duration,$position))
+  $identity=$properties.Title+'|'+$properties.Artist+'|'+$properties.AlbumTitle
+  if ($identity -ne $script:trackId) {
+   $script:trackId=$identity;$script:cover='';$script:coverId=''
+   if ($properties.Thumbnail) {
+    try {
+     $stream=Await-WinRT ($properties.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+     $bytes=[AmethystArtReader]::Read($stream)
+     if ($bytes -and $bytes.Length -gt 8) {
+      $script:cover=[Convert]::ToBase64String($bytes)
+      $hash=[Security.Cryptography.SHA256]::Create()
+      try { $script:coverId=([BitConverter]::ToString($hash.ComputeHash($bytes))).Replace('-','').ToLowerInvariant() } finally { $hash.Dispose() }
+     }
+    } catch { $script:cover='';$script:coverId='' }
 
+   }
+  }
+  $script:state.available=$true;$script:state.title=[string]$properties.Title;$script:state.artist=[string]$properties.Artist;$script:state.album=[string]$properties.AlbumTitle
+  $script:state.playing=$playing;$script:state.position=[Math]::Round($position,3);$script:state.duration=[Math]::Round($duration,3)
+  $script:state.artwork=$script:cover;$script:state.artworkId=$script:coverId
+ } catch {
+  $script:state.available=$false;$script:state.playing=$false
+ }
+}
+try {
+ $listener.Start(4)
+ while ($true) {
+  if (-not $listener.Pending()) { Start-Sleep -Milliseconds 25;continue }
+  $client=$listener.AcceptTcpClient();$client.ReceiveTimeout=1200;$client.SendTimeout=1500
+  try {
+   $stream=$client.GetStream();$header=New-Object Collections.Generic.List[byte]
+   while ($header.Count -lt 8192) {
+    $value=$stream.ReadByte();if ($value -lt 0) {break};$header.Add([byte]$value)
+    $n=$header.Count
+    if ($n -ge 4 -and $header[$n-4] -eq 13 -and $header[$n-3] -eq 10 -and $header[$n-2] -eq 13 -and $header[$n-1] -eq 10) {break}
+   }
+   $request=[Text.Encoding]::ASCII.GetString($header.ToArray());$lines=$request -split "`r`n"
+   $parts=$lines[0] -split ' ';$headers=@{}
+   foreach ($line in $lines | Select-Object -Skip 1) { $at=$line.IndexOf(':');if ($at -gt 0) {$headers[$line.Substring(0,$at).ToLowerInvariant()]=$line.Substring($at+1).Trim()} }
+   $status=200;$result=@{ok=$true}
+   if ($parts.Count -lt 2 -or $headers.ContainsKey('origin') -or $headers.ContainsKey('sec-fetch-site') -or $headers['host'] -notin @("127.0.0.1:$Port","localhost:$Port")) {
+    $status=403;$result=@{error='Local app requests only'}
+   } elseif ($parts[0] -eq 'GET' -and $parts[1] -eq '/state') {
+    Update-SpotifyState;$result=$script:state.Clone()
+    if ($headers['x-amethyst-artwork'] -and $headers['x-amethyst-artwork'] -eq $result.artworkId) { $result.artwork='' }
+   } elseif ($parts[0] -eq 'POST' -and $parts[1] -in @('/playpause','/next','/previous','/stop-bridge') -and $headers['x-amethyst-token'] -eq $token) {
+    if ($parts[1] -eq '/stop-bridge') { $result=@{ok=$true;stopping=$true} }
+    else {
+     $session=Get-SpotifySession
+     if (-not $session) {$status=409;$result=@{error='Spotify is not open'}}
+     else {
+      $operation=switch($parts[1]) { '/playpause' {$session.TryTogglePlayPauseAsync()} '/next' {$session.TrySkipNextAsync()} '/previous' {$session.TrySkipPreviousAsync()} }
+      $result=@{ok=[bool](Await-WinRT $operation ([bool]))};$script:lastRead=[DateTime]::MinValue
+     }
+    }
+   } else { $status=404;$result=@{error='Unknown endpoint'} }
+   $body=[Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Compress -Depth 4))
+   $reason=if($status -eq 200){'OK'}elseif($status -eq 403){'Forbidden'}elseif($status -eq 409){'Conflict'}else{'Not Found'}
+   $reply=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status $reason`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($body.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n")
+   $stream.Write($reply,0,$reply.Length);$stream.Write($body,0,$body.Length);$stream.Flush()
+   if ($result.stopping) { break }
+  } catch {} finally { $client.Dispose() }
+ }
+} finally {
+ $listener.Stop();$mutex.ReleaseMutex();$mutex.Dispose()
+}
+
+'@
+ $workerPath=Join-Path $install 'SpotifyBridge.ps1'
+ [IO.File]::WriteAllText($workerPath,$worker,[Text.UTF8Encoding]::new($false))
+ [IO.File]::WriteAllBytes((Join-Path $install 'SpotifyArtReader.dll'),[Convert]::FromBase64String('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AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='))
+ $shell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+ $errorLog=Join-Path $install 'bridge-error.log'
+ $process=Start-Process -FilePath $shell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$workerPath+'"')) -WindowStyle Hidden -RedirectStandardError $errorLog -PassThru
+ $ready=$false
+ for ($i=0;$i -lt 25;$i++) {
+  try { $state=Invoke-RestMethod 'http://127.0.0.1:43827/state' -TimeoutSec 1;if ($state.protocol -eq 1 -and $state.connected) {$ready=$true;break} } catch {}
+  if ($process.HasExited) {break}
+  Start-Sleep -Milliseconds 200
+ }
+ if (-not $ready) { throw "Bridge did not start. Details: $errorLog" }
+ Write-Host 'Amethyst Spotify bridge is running. Enable Spotify Panel in V3 HUD.'
+ Write-Host 'Open Spotify desktop and play a track. The bridge stops when Windows closes.'
+ Write-Host 'To stop it now: $s=irm http://127.0.0.1:43827/state; irm http://127.0.0.1:43827/stop-bridge -Method Post -Headers @{"X-Amethyst-Token"=$s.token}'
+}
