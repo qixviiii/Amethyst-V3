@@ -1,17 +1,16 @@
-# Amethyst V3 Spotify bridge - local Windows media session helper.
-# Start: irm https://raw.githubusercontent.com/qixviiii/Amethyst-V3/refs/heads/main/bridge | iex
-# No admin, Spotify login, autostart, scheduled task or firewall changes.
 & {
  $ErrorActionPreference='Stop'
+ Add-Type -AssemblyName System.Windows.Forms
+ function Show-BridgeRunning { $null=[System.Windows.Forms.MessageBox]::Show('Amethyst V3 Spotify bridge running','Amethyst V3',[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) }
  if ($env:OS -ne 'Windows_NT') { throw 'This bridge requires Windows 10/11.' }
  try {
   $existing=Invoke-RestMethod 'http://127.0.0.1:43827/state' -TimeoutSec 1
-  if ($existing.protocol -eq 1 -and $existing.connected) { Write-Host 'Amethyst Spotify bridge is already running.';return }
+  if ($existing.protocol -eq 1 -and $existing.connected) { Show-BridgeRunning;return }
  } catch {}
  $install=Join-Path $env:LOCALAPPDATA 'AmethystV3/SpotifyBridge'
  $null=New-Item -ItemType Directory -Force -Path $install
  $worker=@'
-param([int]$Port=43827,[switch]$Probe)
+param([int]$Port=43827)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null=[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
@@ -25,11 +24,6 @@ function Await-WinRT($Operation,[Type]$ResultType) {
  return $task.Result
 }
 $manager=Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-if ($Probe) {
- $count=@($manager.GetSessions() | Where-Object { $_.SourceAppUserModelId -match '(?i)spotify' }).Count
- @{ok=$true;spotifySessions=$count;protocol=1} | ConvertTo-Json -Compress
- return
-}
 $mutex=New-Object Threading.Mutex($false,'LocalAmethystSpotifyBridge43827')
 if (-not $mutex.WaitOne(0)) { $mutex.Dispose();return }
 $listener=New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,$Port)
@@ -122,7 +116,6 @@ try {
 } finally {
  $listener.Stop();$mutex.ReleaseMutex();$mutex.Dispose()
 }
-
 '@
  $workerPath=Join-Path $install 'SpotifyBridge.ps1'
  [IO.File]::WriteAllText($workerPath,$worker,[Text.UTF8Encoding]::new($false))
@@ -137,7 +130,5 @@ try {
   Start-Sleep -Milliseconds 200
  }
  if (-not $ready) { throw "Bridge did not start. Details: $errorLog" }
- Write-Host 'Amethyst Spotify bridge is running. Enable Spotify Panel in V3 HUD.'
- Write-Host 'Open Spotify desktop and play a track. The bridge stops when Windows closes.'
- Write-Host 'To stop it now: $s=irm http://127.0.0.1:43827/state; irm http://127.0.0.1:43827/stop-bridge -Method Post -Headers @{"X-Amethyst-Token"=$s.token}'
+ Show-BridgeRunning
 }
